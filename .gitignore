@@ -12,3 +12,6 @@ outputs/
 
 #testing
 .pytest_cache/
+
+# editor
+.vscode/
