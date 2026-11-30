@@ -4,7 +4,7 @@ Usage:
     python run.py data/sample_housing.csv \
         --description "Canberra housing listings" --goal "predict house price"
 
-Saves outputs/report.json and outputs/standardised.csv.
+Saves outputs/report.json, outputs/standardised.csv and outputs/cleaned.csv.
 Add --no-ai to run only the steps that do not call Agentaus.
 """
 
@@ -20,6 +20,8 @@ from wrangle_agent.profiler import profile_dataframe
 from wrangle_agent.quality_assessment import assess_quality
 from wrangle_agent.rules import check_rules
 from wrangle_agent.agentaus_client import ask_agentaus
+from wrangle_agent.cleaning import apply_steps
+from wrangle_agent.planner import default_plan, make_plan
 from wrangle_agent.semantic_review import review_with_agentaus
 from wrangle_agent.standardise import standardise_dataframe
 
@@ -80,19 +82,47 @@ def main() -> None:
     print("Quality after: ", quality_after["dataset"])
 
     # re-check the same rules on the standardised data, to show what changed
+    rule_results_after = check_rules(clean, rules)
     if rules:
-        rule_results_after = check_rules(clean, rules)
         report["rule_validity_after"] = rule_results_after
-        print("Rule violations before -> after:")
+        print("Rule violations before -> after standardising:")
         for before, after in zip(report["rule_validity"], rule_results_after):
             print(f"  {before['column']} {before['rule']}: "
                   f"{before['n_violations']} -> {after['n_violations']}")
+
+    # plan and apply the goal-dependent cleaning steps
+    profile_std = profile_dataframe(clean)
+    if args.no_ai:
+        print("Building a default cleaning plan (no AI)...")
+        plan = default_plan(profile_std, rule_results_after)
+    else:
+        print(f"Asking Agentaus to plan the cleaning for: {args.goal}")
+        plan = make_plan(profile_std, rule_results_after, args.description, args.goal)
+    cleaned, cleaning_log = apply_steps(clean, plan.steps)
+    quality_final = assess_quality(cleaned, profile_dataframe(cleaned))
+    report["plan"] = plan.model_dump()
+    report["cleaning_log"] = cleaning_log
+    report["quality_final"] = quality_final
+
+    for entry in cleaning_log:
+        target = f" {entry['column']}" if "column" in entry else ""
+        status = "" if entry["status"] == "done" else f" [SKIPPED: {entry['problem']}]"
+        print(f"  {entry['tool']}{target}: {entry.get('reason', '')}{status}")
+
+    print(f"Rows: {len(df)} -> {len(cleaned)}")
+    print("Quality final: ", quality_final["dataset"])
+    if rules:
+        final_rules = check_rules(cleaned, rules)
+        report["rule_validity_final"] = final_rules
+        remaining = sum(r["n_violations"] for r in final_rules)
+        print(f"Rule violations remaining: {remaining}")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
     clean.to_csv(out / "standardised.csv", index=False)
-    print(f"Saved {out / 'report.json'} and {out / 'standardised.csv'}")
+    cleaned.to_csv(out / "cleaned.csv", index=False)
+    print(f"Saved {out / 'report.json'}, {out / 'standardised.csv'} and {out / 'cleaned.csv'}")
 
 if __name__ == "__main__":
     main()
