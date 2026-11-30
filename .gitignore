@@ -10,4 +10,5 @@ venv/
 # outputs
 outputs/
 
+#testing
 .pytest_cache/
