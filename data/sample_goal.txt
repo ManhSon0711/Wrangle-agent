@@ -1,0 +1,7 @@
+I want to train a regression model that predicts the advertised price of a property
+from its suburb, number of bedrooms, land size and property type.
+
+The target column is price. Listings should not be counted twice, because duplicates
+would give them extra weight in training. I would rather keep as many listings as
+possible, so please fill missing feature values instead of dropping rows where that
+is reasonable.

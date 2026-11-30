@@ -1,0 +1,14 @@
+Residential property listings for Canberra, collected from a real-estate website
+between January and October 2025. Each row is one advertised listing.
+
+Columns:
+- listing_id: the website's ID for the listing. The same listing can appear twice
+  when the scraper picked it up on two days.
+- suburb: Canberra suburb. Spelling is not checked by the website, so expect
+  capitalisation differences and stray spaces or full stops.
+- bedrooms: number of bedrooms. Agents sometimes leave it blank.
+- land_size_m2: land area in square metres. Some agents type 99999 when they do not
+  know the land size, so 99999 means "unknown", not a real value.
+- price: advertised asking price in AUD, stored with a dollar sign and commas.
+- listed_date: date the listing went online, written day/month/year.
+- property_type: House, Unit or Townhouse.

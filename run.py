@@ -1,8 +1,11 @@
-"""Run the pipeline built so far on a CSV file.
+"""Run the WrangleAgent pipeline on a CSV file.
 
 Usage:
     python run.py data/sample_housing.csv \
         --description "Canberra housing listings" --goal "predict house price"
+
+    python run.py data/sample_housing.csv \
+        --context-file data/sample_context.txt --goal-file data/sample_goal.txt
 
 Saves outputs/report.json, outputs/standardised.csv and outputs/cleaned.csv.
 Add --no-ai to run only the steps that do not call Agentaus.
@@ -16,24 +19,29 @@ from pathlib import Path
 
 import pandas as pd
 
+from wrangle_agent.agentaus_client import ask_agentaus
+from wrangle_agent.cleaning import apply_steps
+from wrangle_agent.context import load_text
+from wrangle_agent.planner import default_plan, make_plan
 from wrangle_agent.profiler import profile_dataframe
 from wrangle_agent.quality_assessment import assess_quality
 from wrangle_agent.rules import check_rules
-from wrangle_agent.agentaus_client import ask_agentaus
-from wrangle_agent.cleaning import apply_steps
-from wrangle_agent.planner import default_plan, make_plan
 from wrangle_agent.semantic_review import review_with_agentaus
 from wrangle_agent.standardise import standardise_dataframe
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="WrangleAgent: profile, assess and review a dataset")
+    parser = argparse.ArgumentParser(description="WrangleAgent: automated data cleaning with Agentaus")
     parser.add_argument("csv", help="path to the CSV file")
     parser.add_argument("--description", default="", help="short description of the data")
     parser.add_argument("--goal", default="general analysis", help="what the data will be used for")
+    parser.add_argument("--context-file", help="text file describing the data (overrides --description)")
+    parser.add_argument("--goal-file", help="text file describing the goal (overrides --goal)")
     parser.add_argument("--out", default="outputs", help="folder for the report and cleaned data")
     parser.add_argument("--no-ai", action="store_true", help="skip the Agentaus review")
     args = parser.parse_args()
+    args.description = load_text(args.context_file, fallback=args.description)
+    args.goal = load_text(args.goal_file, fallback=args.goal)
 
     df = pd.read_csv(args.csv)
     profile = profile_dataframe(df)
@@ -96,7 +104,7 @@ def main() -> None:
         print("Building a default cleaning plan (no AI)...")
         plan = default_plan(profile_std, rule_results_after)
     else:
-        print(f"Asking Agentaus to plan the cleaning for: {args.goal}")
+        print(f"Asking Agentaus to plan the cleaning for: {args.goal.splitlines()[0][:80]}")
         plan = make_plan(profile_std, rule_results_after, args.description, args.goal)
     cleaned, cleaning_log = apply_steps(clean, plan.steps)
     quality_final = assess_quality(cleaned, profile_dataframe(cleaned))
@@ -123,6 +131,7 @@ def main() -> None:
     clean.to_csv(out / "standardised.csv", index=False)
     cleaned.to_csv(out / "cleaned.csv", index=False)
     print(f"Saved {out / 'report.json'}, {out / 'standardised.csv'} and {out / 'cleaned.csv'}")
+
 
 if __name__ == "__main__":
     main()

@@ -62,6 +62,9 @@ Guidelines:
   Use "between" for plausible numeric ranges (works for numbers stored as text too),
   "allowed_values" for categories with a known fixed set, "not_null" for fields
   that must always be present. Only use column names that appear in the profile.
+- The description may be detailed. When it states facts about the data (what a row
+  represents, units, valid ranges, codes used for missing values such as 99999),
+  follow them over your own assumptions, and mention them in the reason.
 - Keep each reason to one short sentence.
 """
 

@@ -57,6 +57,10 @@ Guidelines:
 - Fix outliers before filling missing values in the same column, so fills are not distorted.
 - When a rule gives a valid range for a column, pass it as min/max to outlier tools.
 - Do not modify identifier columns.
+- The description and goal may be detailed. Follow any facts and constraints they state
+  (e.g. codes used for missing values, rows that must not be dropped).
+- If the goal names a target column to predict, never fill or alter that column:
+  use drop_missing_rows for it instead, since filled targets would corrupt the model.
 - Only use column names that appear in the profile. Add no step for columns that need none.
 - Each reason must explain the choice in terms of the user's goal, in one short sentence.
 """
