@@ -79,6 +79,15 @@ def main() -> None:
     print("Quality before:", quality["dataset"])
     print("Quality after: ", quality_after["dataset"])
 
+    # re-check the same rules on the standardised data, to show what changed
+    if rules:
+        rule_results_after = check_rules(clean, rules)
+        report["rule_validity_after"] = rule_results_after
+        print("Rule violations before -> after:")
+        for before, after in zip(report["rule_validity"], rule_results_after):
+            print(f"  {before['column']} {before['rule']}: "
+                  f"{before['n_violations']} -> {after['n_violations']}")
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
