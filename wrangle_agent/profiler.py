@@ -36,6 +36,7 @@ def _id_evidence(s: pd.Series) -> dict:
     non_null = s.dropna()
     if non_null.empty:
         return {"unique_ratio": 0.0, "id_like_type": False, "is_sequential": False, "strength": None}
+
     unique_ratio = non_null.nunique() / len(non_null)
 
     # identifiers are integers or strings; continuous floats (price, weight) are not
@@ -47,7 +48,11 @@ def _id_evidence(s: pd.Series) -> dict:
         diffs = pd.Series(sorted(non_null.unique())).diff().dropna()
         is_sequential = bool((diffs == 1).all())
 
-    if unique_ratio >= ID_STRONG_RATIO:
+    # with only a handful of values, almost any column looks unique, so a
+    # small column never counts as an identifier on its unique ratio alone
+    if len(non_null) <= CATEGORICAL_MAX_UNIQUE:
+        strength = None
+    elif unique_ratio >= ID_STRONG_RATIO:
         strength = "strong"
     elif unique_ratio >= ID_WEAK_RATIO:
         strength = "weak"
@@ -66,7 +71,7 @@ def _numeric_parse_rate(non_null: pd.Series) -> float:
     """
     - Input: the non-missing values of a text column
     - Output: share of values (0 to 1) that become numbers after removing $ , % and spaces
-    - Goal: detect numbers stored as text, a parsing problem
+    - Goal: detect numbers stored as text, a parsing problem (Lecture 8)
     - Example: ["$797,089", "$505,525", "N/A"] -> 0.667
     """
     cleaned = non_null.astype(str).str.replace(r"[,$%\s]", "", regex=True)
