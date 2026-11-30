@@ -97,6 +97,20 @@ def _infer_kind(s: pd.Series) -> str:
     - Goal: classify the *real* data type, not just the pandas dtype
     - Example: in column "price", "$797,089" is considered a string by pandas,
       so this function labels it "numeric_as_text"
+    - Structure: Is the column empty?                          → "empty"
+    │
+    Does pandas already store it as numbers?
+    ├─ id_like_type AND (strength OR sequential)  → "potential_id"
+    └─ otherwise                                  → "numeric"
+    │
+    Does pandas already store it as dates?        → "datetime"
+    │
+    (remaining: text columns)
+    ├─ ≥ 90% of values parse as numbers?          → "numeric_as_text"
+    ├─ ≥ 90% of values parse as dates?            → "datetime_as_text"
+    ├─ has an ID strength signal?                 → "potential_id"
+    ├─ ≤ 20 distinct values?                      → "categorical"
+    └─ otherwise                                  → "text"
     """
     non_null = s.dropna()
     if non_null.empty:

@@ -56,3 +56,12 @@ def test_malformed_reply_raises():
         parse_review("I cannot help with that.", {"a"})
     with pytest.raises(AgentausError):
         parse_review(json.dumps({"rules": [{"column": "a", "rule": "magic", "reason": "x"}]}), {"a"})
+
+
+def test_too_strict_rule_gets_warning(df):
+    from wrangle_agent.semantic_review import Rule
+    strict = Rule(column="land_size_m2", rule="between", min=500, max=1000, reason="too strict")
+    loose = Rule(column="land_size_m2", rule="between", min=10, max=50000, reason="plausible")
+    strict_result, loose_result = check_rules(df, [strict, loose])
+    assert "warning" in strict_result        # every value breaks it
+    assert "warning" not in loose_result     # only the 99999 breaks it
