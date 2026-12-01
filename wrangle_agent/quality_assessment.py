@@ -30,20 +30,9 @@ import re
 
 import pandas as pd
 
-from wrangle_agent.profiler import _datetime_parse_rate, _numeric_parse_rate
+from wrangle_agent.profiler import _datetime_parse_rate, _normalise_label, _numeric_parse_rate
 
 ISSUE_THRESHOLD = 95.0   # a column scoring below this on a dimension gets an issue message
-
-def _normalise_label(value: str) -> str:
-    """
-    - Input: one text value
-    - Output: a simplified key: lower case, no punctuation, single spaces
-    - Goal: group spellings that refer to the same thing, so variants can be counted
-    - Example: "BRADDON", "Braddon ", "Braddon." -> "braddon"
-    """
-    value = re.sub(r"[^\w\s]", "", str(value).lower()) # delete punctuation
-    value = re.sub(r"\s+", " ", value).strip() # cut white space into one left
-    return value
 
 def _label_consistency(s: pd.Series) -> tuple[float, dict]:
     """
@@ -164,7 +153,7 @@ def assess_quality(df: pd.DataFrame, profile: dict) -> dict:
         if validity is not None:
             result["validity"] = validity
 
-        if kind in ("categorical", "text"):
+        if kind in ("categorical", "potential_categorical", "text"):
             result["consistency"], variants = _label_consistency(s)
             if variants:
                 result["variants"] = variants

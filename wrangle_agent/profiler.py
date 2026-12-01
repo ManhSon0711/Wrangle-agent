@@ -13,12 +13,16 @@ data private and the prompt small regardless of dataset size.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency
 
 SAMPLE_VALUES = 5             # example values shown per column
-CATEGORICAL_MAX_UNIQUE = 20   # <= this many distinct values -> categorical
+CATEGORICAL_MAX_UNIQUE = 20   # <= this many distinct (normalised) values -> categorical
+CATEGORICAL_MIN_REPEATS = 5.0      # each value repeated this often on average -> categorical
+POTENTIAL_CATEGORICAL_REPEATS = 2.0  # between this and the above -> ask the model to confirm
 PARSE_THRESHOLD = 0.9         # share of text values that must parse as number/date
 ID_STRONG_RATIO = 0.98        # unique ratio for a strong identifier suspicion
 ID_WEAK_RATIO = 0.60          # unique ratio for a weak suspicion (e.g. duplicated IDs)
@@ -26,6 +30,42 @@ MIN_CORRELATION = 0.5              # only report column pairs with |correlation|
 MIN_MISSING_PATTERN_SHARE = 0.01   # ignore missing-value patterns covering less than 1% of rows
 MAX_REPORTED_PAIRS = 20            # keep the profile short: report at most this many pairs
 SIGNIFICANCE_LEVEL = 0.05          # for tests, before the Bonferroni correction
+
+
+def _normalise_label(value: str) -> str:
+    """
+    - Input: one text value
+    - Output: a simplified key: lower case, no punctuation, single spaces
+    - Goal: group spellings that refer to the same thing, so variants can be counted
+    - Example: "BRADDON", "Braddon ", "Braddon." -> "braddon"
+    """
+    value = re.sub(r"[^\w\s]", "", str(value).lower())  # delete punctuation
+    value = re.sub(r"\s+", " ", value).strip()           # collapse whitespace, trim ends
+    return value
+
+
+def _categorical_evidence(non_null: pd.Series) -> dict:
+    """
+    - Input: the non-missing values of a text column
+    - Output: a dict of evidence: distinct values before and after normalisation,
+      average number of repeats per normalised value, average length and word count
+    - Goal: tell categories apart from free text. Counting on normalised values means
+      "BRADDON", "Braddon " and "braddon" count as one category, not three. Categories
+      repeat a lot and are short; free text rarely repeats and is long
+    - Example: 10,000 listings with 300 suburbs ->
+      {"n_unique_raw": 412, "n_unique_normalised": 300, "avg_repeats": 33.3,
+       "avg_length": 9.4, "avg_words": 1.1}
+    """
+    text = non_null.astype(str)
+    keys = text.map(_normalise_label)
+    n_unique = max(keys.nunique(), 1)
+    return {
+        "n_unique_raw": int(text.nunique()),
+        "n_unique_normalised": int(keys.nunique()),
+        "avg_repeats": round(len(text) / n_unique, 2),
+        "avg_length": round(float(text.str.len().mean()), 1),
+        "avg_words": round(float(text.str.split().str.len().mean()), 1),
+    }
 
 
 def _id_evidence(s: pd.Series) -> dict:
@@ -95,11 +135,41 @@ def _datetime_parse_rate(non_null: pd.Series) -> float:
     return float(parsed.notna().mean())
 
 
+def _date_order_evidence(non_null: pd.Series) -> dict:
+    """
+    - Input: the non-missing values of a column of dates stored as text
+    - Output: counts of dates that can only be day-first (first part > 12), only
+      month-first (second part > 12), ambiguous (both parts <= 12), or year-first
+      (e.g. 2025-02-01, which has a standard order)
+    - Goal: let Python settle the date order from the data whenever it can; only a
+      column where every date is ambiguous needs the description or the model
+    - Example: ["13/02/2025", "03/04/2025"] -> {"day_first_only": 1,
+      "month_first_only": 0, "ambiguous": 1, "year_first": 0}
+    """
+    counts = {"day_first_only": 0, "month_first_only": 0, "ambiguous": 0, "year_first": 0}
+    for value in non_null.astype(str):
+        if re.match(r"^\s*\d{4}[/\-.]", value):
+            counts["year_first"] += 1
+            continue
+        match = re.match(r"^\s*(\d{1,2})[/\-.](\d{1,2})[/\-.]\d{2,4}", value)
+        if not match:
+            continue
+        first, second = int(match.group(1)), int(match.group(2))
+        if first > 12 >= second:
+            counts["day_first_only"] += 1
+        elif second > 12 >= first:
+            counts["month_first_only"] += 1
+        elif first <= 12 and second <= 12:
+            counts["ambiguous"] += 1
+    return counts
+
+
 def _infer_kind(s: pd.Series) -> str:
     """
     - Input: a column (pd.Series)
     - Output: the column's data kind as a label: "empty", "numeric", "datetime",
-      "numeric_as_text", "datetime_as_text", "potential_id", "categorical" or "text"
+      "numeric_as_text", "datetime_as_text", "potential_id", "categorical",
+      "potential_categorical" (to be confirmed by the model) or "text"
     - Goal: classify the *real* data type, not just the pandas dtype
     - Example: in column "price", "$797,089" is considered a string by pandas,
       so this function labels it "numeric_as_text"
@@ -126,11 +196,15 @@ def _infer_kind(s: pd.Series) -> str:
     if _datetime_parse_rate(non_null) >= PARSE_THRESHOLD:
         return "datetime_as_text"
 
-    # 4. genuine text: identifier, category or free text
+    # 4. genuine text: identifier, category or free text. Categories are counted on
+    #    normalised values, so spelling variants do not make a column look like text
     if _id_evidence(s)["strength"]:
         return "potential_id"
-    if non_null.nunique() <= CATEGORICAL_MAX_UNIQUE:
+    ev = _categorical_evidence(non_null)
+    if ev["n_unique_normalised"] <= CATEGORICAL_MAX_UNIQUE or ev["avg_repeats"] >= CATEGORICAL_MIN_REPEATS:
         return "categorical"
+    if ev["avg_repeats"] >= POTENTIAL_CATEGORICAL_REPEATS:
+        return "potential_categorical"
     return "text"
 
 
@@ -389,11 +463,14 @@ def profile_dataframe(df: pd.DataFrame) -> dict:
         }
         if kind == "numeric":
             col["stats"] = _numeric_stats(s)
-        elif kind == "categorical":
+        elif kind in ("categorical", "potential_categorical"):
             # inconsistent labels ("Braddon", "BRADDON", "belconnen ") show up here
             col["value_counts"] = {str(k): int(v) for k, v in s.value_counts().head(10).items()}
+            col["categorical_evidence"] = _categorical_evidence(s.dropna())
         elif kind == "potential_id":
             col["id_evidence"] = _id_evidence(s)
+        elif kind == "datetime_as_text":
+            col["date_order"] = _date_order_evidence(s.dropna())
         columns.append(col)
 
     return {

@@ -12,7 +12,7 @@ from wrangle_agent.rules import check_rules
 from wrangle_agent.semantic_review import parse_review, review_with_agentaus
 
 FAKE_REPLY = """Here is my review:
-```json
+````json
 {
   "id_columns": [{"column": "listing_id", "is_id": true, "reason": "sequential keys"}],
   "rules": [
@@ -54,8 +54,17 @@ def test_check_rules_counts_violations(df):
 def test_malformed_reply_raises():
     with pytest.raises(AgentausError):
         parse_review("I cannot help with that.", {"a"})
-    with pytest.raises(AgentausError):
-        parse_review(json.dumps({"rules": [{"column": "a", "rule": "magic", "reason": "x"}]}), {"a"})
+
+
+def test_invalid_items_are_skipped_not_fatal():
+    reply = json.dumps({"rules": [{"column": "a", "rule": "magic", "reason": "x"},
+                                  {"column": "a", "rule": "not_null", "reason": "ok"}],
+                        "matching": [{"column": "a", "comparison": "jaro_winkler"}],
+                        "formats": "not a list"})
+    review = parse_review(reply, {"a"})
+    assert [r.rule for r in review.rules] == ["not_null"]       # the valid rule is kept
+    assert review.matching_for("a").comparison == "jaro_winkler"
+    assert len(review.skipped) == 2                             # "magic" rule + bad formats
 
 
 def test_too_strict_rule_gets_warning(df):
