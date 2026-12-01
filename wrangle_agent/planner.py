@@ -56,6 +56,11 @@ Return ONLY a JSON object, no other text, with this exact shape:
 Guidelines:
 - Fix outliers before filling missing values in the same column, so fills are not distorted.
 - When a rule gives a valid range for a column, pass it as min/max to outlier tools.
+- Use the profile's "missing_patterns" and "correlations" as evidence when filling:
+  if a column's missingness depends significantly on a category, or a category is
+  strongly related to the column (eta), prefer fill_group_median with that category
+  as group_by; if columns are usually missing together in the same rows, consider
+  drop_missing_rows. Cite the evidence in the reason.
 - Do not modify identifier columns.
 - The description and goal may be detailed. Follow any facts and constraints they state
   (e.g. codes used for missing values, rows that must not be dropped).
