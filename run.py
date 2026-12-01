@@ -24,10 +24,25 @@ from wrangle_agent.cleaning import apply_steps
 from wrangle_agent.context import load_text
 from wrangle_agent.planner import default_plan, make_plan
 from wrangle_agent.profiler import profile_dataframe
-from wrangle_agent.quality_assessment import assess_quality
+from wrangle_agent.quality_assessment import assess_quality, update_with_review
 from wrangle_agent.rules import check_rules
 from wrangle_agent.semantic_review import review_with_agentaus
 from wrangle_agent.standardise import standardise_dataframe
+
+
+def score(data: pd.DataFrame, id_columns: list[str], rules: list) -> tuple[dict, list[dict]]:
+    """
+    - Input: a dataset, the identifier columns confirmed by Agentaus, and its rules
+    - Output: (quality report, rule-check results)
+    - Goal: score any version of the data (raw, standardised, cleaned) the same way,
+      so before / after comparisons are fair
+    - Example: score(cleaned, ["listing_id"], rules) -> ({"dataset": {...}, ...}, [...])
+    """
+    quality = assess_quality(data, profile_dataframe(data))
+    rule_results = check_rules(data, rules)
+    if rules or id_columns:
+        quality = update_with_review(data, quality, id_columns, rule_results)
+    return quality, rule_results
 
 
 def main() -> None:
@@ -49,16 +64,18 @@ def main() -> None:
     report = {"profile": profile, "quality": quality}
 
     print(f"Loaded {profile['n_rows']} rows x {profile['n_cols']} columns")
-    print("Quality:", quality["dataset"])
+    print("Quality (before AI review):", quality["dataset"])
 
-    rules = []
+    rules, id_columns = [], []
     if not args.no_ai:
         print("Asking Agentaus to review the columns...")
         review = review_with_agentaus(profile, quality, args.description, args.goal)
         rules = review.rules
-        rule_results = check_rules(df, rules)
+        id_columns = [d.column for d in review.id_columns if d.is_id]
+        quality, rule_results = score(df, id_columns, rules)   # second pass: rules + IDs
         report["review"] = review.model_dump()
         report["rule_validity"] = rule_results
+        report["quality"] = quality
 
         for d in review.id_columns:
             print(f"  ID? {d.column}: {d.is_id} ({d.reason})")
@@ -73,7 +90,7 @@ def main() -> None:
     clean, log = standardise_dataframe(
         df, profile, rules, args.description, ask=None if args.no_ai else ask_agentaus
     )
-    quality_after = assess_quality(clean, profile_dataframe(clean))
+    quality_after, rule_results_after = score(clean, id_columns, rules)
     report["standardise_log"] = log
     report["quality_after"] = quality_after
 
@@ -89,8 +106,7 @@ def main() -> None:
     print("Quality before:", quality["dataset"])
     print("Quality after: ", quality_after["dataset"])
 
-    # re-check the same rules on the standardised data, to show what changed
-    rule_results_after = check_rules(clean, rules)
+    # the same rules on the standardised data, to show what changed
     if rules:
         report["rule_validity_after"] = rule_results_after
         print("Rule violations before -> after standardising:")
@@ -107,7 +123,7 @@ def main() -> None:
         print(f"Asking Agentaus to plan the cleaning for: {args.goal.splitlines()[0][:80]}")
         plan = make_plan(profile_std, rule_results_after, args.description, args.goal)
     cleaned, cleaning_log = apply_steps(clean, plan.steps)
-    quality_final = assess_quality(cleaned, profile_dataframe(cleaned))
+    quality_final, final_rules = score(cleaned, id_columns, rules)
     report["plan"] = plan.model_dump()
     report["cleaning_log"] = cleaning_log
     report["quality_final"] = quality_final
@@ -120,7 +136,6 @@ def main() -> None:
     print(f"Rows: {len(df)} -> {len(cleaned)}")
     print("Quality final: ", quality_final["dataset"])
     if rules:
-        final_rules = check_rules(cleaned, rules)
         report["rule_validity_final"] = final_rules
         remaining = sum(r["n_violations"] for r in final_rules)
         print(f"Rule violations remaining: {remaining}")
@@ -135,3 +150,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    

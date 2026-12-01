@@ -13,11 +13,19 @@ Not measured (need external reference data or context):
 - Accuracy:     whether values match the real world (needs a ground truth)
 - Timeliness:   whether values are up to date (needs to know what "current" means)
 
-All scores are percentages from 0 to 100.
+All scores are percentages from 0 to 100. Dataset-level validity and consistency
+are averages of the column scores, weighted by how many values each column has.
+
+Scoring happens in two passes:
+1. assess_quality(): everything Python can measure on its own (validity = type only)
+2. update_with_review(): once Agentaus has confirmed the identifier columns and
+   proposed validation rules (and rules.py has checked them), validity also counts
+   rule violations and identifier columns get a uniqueness score
 """
 
 from __future__ import annotations
 
+import copy
 import re
 
 import pandas as pd
@@ -118,6 +126,22 @@ def _validity(s: pd.Series, kind: str) -> float | None:
         return 100.0     # pandas already stored every value with this type
     return None          # range or domain rules needed (e.g. "age between 5 and 18")
 
+def _weighted_average(columns: dict, dim: str) -> float | None:
+    """
+    - Input: the per-column results and a dimension name ("validity" or "consistency")
+    - Output: the average score over columns that have it, weighted by each column's
+      number of non-missing values, or None if no column has the dimension
+    - Goal: a dataset-level score where a column with 10,000 values counts more than
+      a column with 10, instead of every column counting the same
+    - Example: validity 100 on 300 values and 50 on 100 values -> 87.5 (not 75)
+    """
+    scored = [(c[dim], c["n_values"]) for c in columns.values() if dim in c and c["n_values"]]
+    total = sum(n for _, n in scored)
+    if not total:
+        return None
+    return round(sum(score * n for score, n in scored) / total, 2)
+
+
 def assess_quality(df: pd.DataFrame, profile: dict) -> dict:
     """
     - Input: the dataset (pd.DataFrame) and its profile from profile_dataframe()
@@ -133,7 +157,8 @@ def assess_quality(df: pd.DataFrame, profile: dict) -> dict:
     for col in profile["columns"]:
         name, kind = col["name"], col["kind"]
         s = df[name]
-        result = {"kind": kind, "completeness": round(100 - col["missing_pct"], 2)}
+        result = {"kind": kind, "completeness": round(100 - col["missing_pct"], 2),
+                  "n_values": int(s.notna().sum())}
         issues = []
         validity = _validity(s, kind)
         if validity is not None:
@@ -168,9 +193,9 @@ def assess_quality(df: pd.DataFrame, profile: dict) -> dict:
         "uniqueness": round((n_rows - profile["n_duplicate_rows"]) / n_rows * 100, 2) if n_rows else 100.0,
     }
     for dim in ("validity", "consistency"):
-        scores = [c[dim] for c in columns.values() if dim in c]
-        if scores:
-            dataset[dim] = round(sum(scores) / len(scores), 2)
+        score = _weighted_average(columns, dim)
+        if score is not None:
+            dataset[dim] = score
 
     return {
         "dataset": dataset,
@@ -180,3 +205,57 @@ def assess_quality(df: pd.DataFrame, profile: dict) -> dict:
             "timeliness": "needs to know when values were last updated and what counts as current",
         },
     }
+
+def update_with_review(
+    df: pd.DataFrame,
+    quality: dict,
+    id_columns: list[str],
+    rule_results: list[dict],
+) -> dict:
+    """
+    - Input: the dataset, the quality report from assess_quality(), the columns that
+      Agentaus confirmed as identifiers, and the rule-check results from rules.py
+    - Output: an updated copy of the quality report (the original is not changed)
+    - Goal: the second scoring pass, for what needs the model's judgement first:
+        * validity: a column's validity becomes the lower of its type validity and
+          its rule validity, so values such as land_size_m2 = 99999 now count.
+          "not_null" rules are left out, since missing values are already scored
+          by completeness and would otherwise be counted twice
+        * uniqueness: each confirmed identifier column is scored by its share of
+          distinct values, since every value of an ID should be unique
+    - Example: land_size_m2 validity 100 (all numbers) and 5 values breaking the rule
+      10-50000 -> validity 98.31, with the issue
+      "5 value(s) break the rule between 10.0 and 50000.0 (e.g. 99999.0)"
+    """
+    updated = copy.deepcopy(quality)
+    columns = updated["columns"]
+
+    for r in rule_results:
+        col = columns.get(r["column"])
+        if col is None or r["rule"] == "not_null":
+            continue
+        col["validity"] = min(col.get("validity", 100.0), r["validity"])
+        col["validity_basis"] = "type and rules"
+        if r["n_violations"]:
+            limits = (f"between {r.get('min')} and {r.get('max')}" if r["rule"] == "between"
+                      else "of allowed values")
+            example = f" (e.g. {', '.join(r['examples'][:3])})" if r.get("examples") else ""
+            col["issues"].append(f"{r['n_violations']} value(s) break the rule {limits}{example}")
+
+    for name in id_columns:
+        col = columns.get(name)
+        if col is None:
+            continue
+        values = df[name].dropna()
+        uniqueness = round(values.nunique() / len(values) * 100, 2) if len(values) else 100.0
+        col["uniqueness"] = uniqueness
+        col["issues"] = [i for i in col["issues"] if not i.startswith("possible identifier")]
+        if uniqueness < 100:
+            col["issues"].append(f"identifier is not unique: {len(values) - values.nunique()} "
+                                 "repeated value(s), a sign of duplicate records")
+
+    validity = _weighted_average(columns, "validity")
+    if validity is not None:
+        updated["dataset"]["validity"] = validity
+    updated["dataset"]["validity_basis"] = "type and rules"
+    return updated
